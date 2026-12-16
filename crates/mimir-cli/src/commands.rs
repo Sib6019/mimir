@@ -98,7 +98,10 @@ fn install_hooks() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
     }
-    let script_str = script.to_string_lossy().into_owned();
+    // Claude Code runs hook commands through bash (Git Bash on Windows), which
+    // treats `\\` as an escape and strips it — a native Windows path would
+    // silently point nowhere. Forward slashes work in both bash and Windows.
+    let script_str = hook_command_path(&script.to_string_lossy(), cfg!(windows));
 
     // 2. Merge into settings.json (back it up first).
     let settings_path = claude.join("settings.json");
@@ -149,7 +152,11 @@ fn install_hooks() -> Result<()> {
         .as_array_mut()
         .context("hooks.PreToolUse is not an array")?;
     if entries_mention(pre_arr, "mimir-rewrite") {
-        messages.push("PreToolUse already installed".into());
+        if repair_hook_paths(pre_arr, "mimir-rewrite") {
+            messages.push("PreToolUse path repaired (backslashes -> forward slashes)".into());
+        } else {
+            messages.push("PreToolUse already installed".into());
+        }
     } else if entries_mention(pre_arr, "rtk") || entries_mention(pre_arr, "rewrite") {
         messages.push(
             "PreToolUse SKIPPED — another rewrite hook (e.g. RTK) is present. Remove it \
@@ -171,6 +178,47 @@ fn install_hooks() -> Result<()> {
         claude.join("settings.json.mimir-bak").display()
     );
     Ok(())
+}
+
+/// Turn a filesystem path into a hook command that survives bash. On Windows,
+/// backslashes become forward slashes (`C:/Users/x/.claude/hooks/...`), which
+/// both Git Bash and Windows accept.
+/// A path with spaces (e.g. `C:/Users/Jane Doe/...`) is double-quoted so bash
+/// doesn't split it into separate words.
+fn hook_command_path(path: &str, windows: bool) -> String {
+    let p = if windows {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
+    if p.contains(' ') {
+        format!("\"{p}\"")
+    } else {
+        p
+    }
+}
+
+/// Fix hook commands written by older installers: any command containing
+/// `needle` with backslashes gets forward slashes. Returns true if anything
+/// changed. Only touches Mimir's own hooks (matched by `needle`).
+fn repair_hook_paths(entries: &mut [serde_json::Value], needle: &str) -> bool {
+    let mut changed = false;
+    for e in entries.iter_mut() {
+        let Some(arr) = e.get_mut("hooks").and_then(|h| h.as_array_mut()) else {
+            continue;
+        };
+        for h in arr.iter_mut() {
+            let Some(cmd) = h.get("command").and_then(|c| c.as_str()) else {
+                continue;
+            };
+            if cmd.contains(needle) && cmd.contains('\\') {
+                let fixed = cmd.replace('\\', "/");
+                h["command"] = serde_json::Value::String(fixed);
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 /// True if any hook entry (or its nested hooks) has a command containing `needle`.
@@ -1301,5 +1349,60 @@ mod scan_tests {
         ));
         assert!(!mentions_symbol("nothing here", "MimirServer"));
         assert!(!mentions_symbol("Pending tasks for tomorrow", "Pending"));
+    }
+}
+
+#[cfg(test)]
+mod hook_path_tests {
+    use super::{entries_mention, hook_command_path, repair_hook_paths};
+
+    #[test]
+    fn windows_paths_use_forward_slashes() {
+        // Regression (12-16-2026): bash strips backslashes, so the hook no-op'd.
+        let p = r"C:\Users\me\.claude\hooks\mimir-rewrite.sh";
+        assert_eq!(
+            hook_command_path(p, true),
+            "C:/Users/me/.claude/hooks/mimir-rewrite.sh"
+        );
+        assert!(!hook_command_path(p, true).contains('\\'));
+    }
+
+    #[test]
+    fn paths_with_spaces_are_quoted() {
+        let p = r"C:\Users\Jane Doe\.claude\hooks\mimir-rewrite.sh";
+        assert_eq!(
+            hook_command_path(p, true),
+            "\"C:/Users/Jane Doe/.claude/hooks/mimir-rewrite.sh\""
+        );
+        let u = "/home/jane doe/.claude/hooks/mimir-rewrite.sh";
+        assert_eq!(hook_command_path(u, false), format!("\"{u}\""));
+    }
+
+    #[test]
+    fn unix_paths_are_unchanged() {
+        let p = "/home/me/.claude/hooks/mimir-rewrite.sh";
+        assert_eq!(hook_command_path(p, false), p);
+    }
+
+    #[test]
+    fn repair_fixes_only_mimir_backslash_hooks() {
+        let mut entries = vec![
+            serde_json::json!({ "matcher": "Bash", "hooks": [
+                { "type": "command", "command": r"C:\Users\me\.claude\hooks\mimir-rewrite.sh" }
+            ]}),
+            serde_json::json!({ "matcher": "Bash", "hooks": [
+                { "type": "command", "command": r"C:\tools\other-hook.sh" }
+            ]}),
+        ];
+        assert!(repair_hook_paths(&mut entries, "mimir-rewrite"));
+        assert_eq!(
+            entries[0]["hooks"][0]["command"],
+            "C:/Users/me/.claude/hooks/mimir-rewrite.sh"
+        );
+        // Someone else's hook is left alone.
+        assert_eq!(entries[1]["hooks"][0]["command"], r"C:\tools\other-hook.sh");
+        assert!(entries_mention(&entries, "mimir-rewrite"));
+        // Second run is a no-op.
+        assert!(!repair_hook_paths(&mut entries, "mimir-rewrite"));
     }
 }

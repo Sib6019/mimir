@@ -32,3 +32,12 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # TEMPORARY (PR 1, 12-16-2026): save the Windows build for a live hook test.
+      # Remove before merge.
+      - name: Upload Windows mimir.exe (temporary)
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v5
+        with:
+          name: mimir-windows-pr1
+          path: target/debug/mimir.exe
+          retention-days: 3

@@ -3,6 +3,15 @@
 All notable changes are documented here. Versions follow semver; the CLI,
 the `mimir-mem` crate, and the on-disk schema move together.
 
+## [Unreleased]
+### Fixed
+- **`mimir init --hooks` on Windows** — the PreToolUse hook path was written to
+  `~/.claude/settings.json` with backslashes. Claude Code runs hooks through
+  bash (Git Bash), which strips them, so the hook silently did nothing. The
+  path is now written with forward slashes, and re-running `mimir init --hooks`
+  repairs an existing backslash path. Paths with spaces (e.g. `C:/Users/Jane Doe`)
+  are now quoted so bash does not split them.
+
 ## [0.12.0] — 2026-06-26
 ### Fixed
 - **No more `SQLITE_BUSY` under concurrent sessions** — multiple Claude Code
