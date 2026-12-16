@@ -182,12 +182,19 @@ fn install_hooks() -> Result<()> {
 
 /// Turn a filesystem path into a hook command that survives bash. On Windows,
 /// backslashes become forward slashes (`C:/Users/x/.claude/hooks/...`), which
-/// both Git Bash and Windows accept. Elsewhere the path is left untouched.
+/// both Git Bash and Windows accept.
+/// A path with spaces (e.g. `C:/Users/Jane Doe/...`) is double-quoted so bash
+/// doesn't split it into separate words.
 fn hook_command_path(path: &str, windows: bool) -> String {
-    if windows {
+    let p = if windows {
         path.replace('\\', "/")
     } else {
         path.to_string()
+    };
+    if p.contains(' ') {
+        format!("\"{p}\"")
+    } else {
+        p
     }
 }
 
@@ -1358,6 +1365,17 @@ mod hook_path_tests {
             "C:/Users/me/.claude/hooks/mimir-rewrite.sh"
         );
         assert!(!hook_command_path(p, true).contains('\\'));
+    }
+
+    #[test]
+    fn paths_with_spaces_are_quoted() {
+        let p = r"C:\Users\Jane Doe\.claude\hooks\mimir-rewrite.sh";
+        assert_eq!(
+            hook_command_path(p, true),
+            "\"C:/Users/Jane Doe/.claude/hooks/mimir-rewrite.sh\""
+        );
+        let u = "/home/jane doe/.claude/hooks/mimir-rewrite.sh";
+        assert_eq!(hook_command_path(u, false), format!("\"{u}\""));
     }
 
     #[test]
